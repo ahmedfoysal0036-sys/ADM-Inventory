@@ -15,37 +15,41 @@ function localDB() {
   const id = () => 'L' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   return {
     sub(g) { cb = g; g(d); },
-    add(c, o) { d[c].push({ ...o, id: id() }); save(); },
-    upd(c, i, o) { Object.assign(d[c].find(x => x.id == i), o); save(); },
+    add(c, o) { const now = Date.now(); d[c].push({ ...o, ts: now, uAt: now, id: id() }); save(); },
+    upd(c, i, o) { Object.assign(d[c].find(x => x.id == i), { ...o, uAt: Date.now() }); save(); },
     del(c, i) { d[c] = d[c].filter(x => x.id != i); if (c == 'items') d.tx = d.tx.filter(t => t.i != i); save(); },
     seed() {
       const ids = SEED.items.map((it, z) => { const x = { ...it, z, min: 0, id: id() }; d.items.push(x); return x.id; });
-      SEED.tx.forEach(t => d.tx.push({ ...t, i: ids[t.i], id: id(), r: 'Imported from Oct 2026 sheet' })); save();
+      SEED.tx.forEach((t, idx) => d.tx.push({ ...t, i: ids[t.i], id: id(), ts: idx + 1, uAt: idx + 1, r: 'Imported from Oct 2026 sheet' })); save();
     }
   };
 }
 function fbDB() {
   firebase.initializeApp(cfg);
   const rt = firebase.database(), d = { items: [], tx: [] }; let cb;
-  const snap = c => rt.ref(c).on('value', s => { d[c] = Object.entries(s.val() || {}).map(([id, x]) => ({ ...x, id })); cb && cb(d); }, e => toast('Database error: ' + e.message));
+  const snap = c => rt.ref(c).on('value', s => {
+    const val = s.val() || {};
+    d[c] = Object.entries(val).map(([id, x], idx) => ({ ...x, id, _ord: idx }));
+    cb && cb(d);
+  }, e => toast('Database error: ' + e.message));
   return {
     auth: firebase.auth(),
     sub(g) { cb = g; snap('items'); snap('tx'); },
-    add: (c, o) => rt.ref(c).push(o),
-    upd: (c, i, o) => rt.ref(c + '/' + i).update(o),
+    add: (c, o) => { const now = Date.now(); return rt.ref(c).push({ ...o, ts: now, uAt: now }); },
+    upd: (c, i, o) => rt.ref(c + '/' + i).update({ ...o, uAt: Date.now() }),
     async del(c, i) {
       if (c == 'items') { const u = { ['items/' + i]: null }; d.tx.filter(t => t.i == i).forEach(t => u['tx/' + t.id] = null); await rt.ref().update(u); }
       else await rt.ref(c + '/' + i).remove();
     },
     async seed() {
       const u = {}, ids = SEED.items.map((it, z) => { const k = rt.ref('items').push().key; u['items/' + k] = { ...it, z, min: 0 }; return k; });
-      SEED.tx.forEach(t => { u['tx/' + rt.ref('tx').push().key] = { ...t, i: ids[t.i], r: 'Imported from Oct 2026 sheet' }; });
+      SEED.tx.forEach((t, idx) => { u['tx/' + rt.ref('tx').push().key] = { ...t, i: ids[t.i], ts: idx + 1, uAt: idx + 1, r: 'Imported from Oct 2026 sheet' }; });
       await rt.ref().update(u);
     }
   };
 }
 
-/* ---------- calculations ---------- */
+/* ---------- calculations & sorting ---------- */
 function stockMap() {
   const m = {};
   S.items.forEach(i => m[i.id] = { ...i, s: +i.o || 0, any: +i.o > 0 });
@@ -54,6 +58,12 @@ function stockMap() {
 }
 const status = x => x.s <= 0 ? (x.any ? 'out' : 'none') : (+x.min > 0 && x.s <= +x.min ? 'low' : 'ok');
 const badge = x => ({ out: '<span class="badge b-out">Out of stock</span>', low: '<span class="badge b-low">Low</span>', ok: '<span class="badge b-ok">In stock</span>', none: '<span class="muted">-</span>' }[status(x)]);
+const byLastUpdated = (a, b) => {
+  const ta = a.uAt || a.ts || 0, tb = b.uAt || b.ts || 0;
+  if (tb !== ta) return tb - ta;
+  if ((b._ord ?? 0) !== (a._ord ?? 0)) return (b._ord ?? 0) - (a._ord ?? 0);
+  return String(b.id || '').localeCompare(String(a.id || ''));
+};
 function register(c, mo) {
   const first = mo + '-01';
   return S.items.filter(i => i.c == c).sort(byZ).map(it => {
@@ -75,12 +85,11 @@ const monthName = mo => new Date(mo + '-01T00:00').toLocaleString('en', { month:
 const itemOpts = (sel, M) => ['stationery', 'grocery'].map(c =>
   `<optgroup label="${CATS[c]}">${S.items.filter(i => i.c == c).sort(byZ).map(i => `<option value="${i.id}" ${i.id == sel ? 'selected' : ''}>${esc(i.name || i.n)} (${fmt(M[i.id].s)} ${esc(i.u)})</option>`).join('')}</optgroup>`).join('');
 const txTable = (list, M, n = 15) => {
-  const rows = [...list].sort((a, b) => b.d.localeCompare(a.d)).slice(0, n);
+  const rows = [...list].sort(byLastUpdated).slice(0, n);
   if (!rows.length) return '<div class="empty">No entries yet.</div>';
   return `<div class="tw"><table><tr><th>Date</th><th>Item</th><th>Type</th><th class="n">Qty</th><th>Remarks</th><th></th></tr>${rows.map(t => {
     const it = M[t.i];
-    const editBtn = t.t == 'out' ? `<button class="btn" data-act="editTx" data-id="${t.id}">Edit</button> ` : '';
-    return `<tr><td>${t.d}</td><td>${esc(it ? it.n : 'Deleted item')}</td><td class="${t.t}">${t.t == 'in' ? (t.k == 'cash' ? 'Inbound (cash)' : t.k == 'local' ? 'Inbound (local)' : 'Inbound') : 'Outbound'}</td><td class="n">${t.t == 'in' ? '+' : '-'}${fmt(t.q)} ${esc(it ? it.u : '')}</td><td>${esc(t.r)}</td><td>${editBtn}<button class="btn danger" data-act="delTx" data-id="${t.id}">Delete</button></td></tr>`;
+    return `<tr><td>${t.d}</td><td>${esc(it ? it.n : 'Deleted item')}</td><td class="${t.t}">${t.t == 'in' ? (t.k == 'cash' ? 'Inbound (cash)' : t.k == 'local' ? 'Inbound (local)' : 'Inbound') : 'Outbound'}</td><td class="n">${t.t == 'in' ? '+' : '-'}${fmt(t.q)} ${esc(it ? it.u : '')}</td><td>${esc(t.r)}</td><td><button class="btn" data-act="editTx" data-id="${t.id}">Edit</button> <button class="btn danger" data-act="delTx" data-id="${t.id}">Delete</button></td></tr>`;
   }).join('')}</table></div>`;
 };
 const P = {
@@ -102,7 +111,7 @@ const P = {
   },
   inbound: M => movePage('in', M),
   local(M) {
-    const rows = S.tx.filter(t => t.t == 'in' && t.k == 'local').sort((a, b) => b.d.localeCompare(a.d)).slice(0, 30);
+    const rows = S.tx.filter(t => t.t == 'in' && t.k == 'local').sort(byLastUpdated).slice(0, 30);
     return `<div class="cols"><form class="card form" id="lp"><h3>Add local purchase</h3>
       <label>Item<select name="i" required>${itemOpts('', M)}</select></label>
       <div class="bar"><button type="button" class="btn" data-act="addItem">+ New item</button></div>
@@ -114,14 +123,14 @@ const P = {
       <label>Local note<input name="r" placeholder="Optional"></label>
       <button class="btn primary">Add local purchase</button>
       <p class="muted">Stock increases and the entry appears in the monthly register and Excel.</p></form>
-      <div><h3>Recent local purchases</h3>${rows.length ? `<div class="tw"><table><tr><th>Date</th><th>Item</th><th class="n">Qty</th><th>Vendor</th><th>Bill</th><th class="n">Tk</th><th>Note</th><th></th></tr>${rows.map(t => { const it = M[t.i]; return `<tr><td>${t.d}</td><td>${esc(it ? it.n : 'Deleted item')}</td><td class="n in">+${fmt(t.q)} ${esc(it ? it.u : '')}</td><td>${esc(t.v)}</td><td>${esc(t.b)}</td><td class="n">${t.a ? fmt(t.a) : ''}</td><td>${esc(t.r)}</td><td><button class="btn danger" data-act="delTx" data-id="${t.id}">Delete</button></td></tr>`; }).join('')}</table></div>` : '<div class="empty">No local purchases yet.</div>'}</div></div>`;
+      <div><h3>Recent local purchases</h3>${rows.length ? `<div class="tw"><table><tr><th>Date</th><th>Item</th><th class="n">Qty</th><th>Vendor</th><th>Bill</th><th class="n">Tk</th><th>Note</th><th></th></tr>${rows.map(t => { const it = M[t.i]; return `<tr><td>${t.d}</td><td>${esc(it ? it.n : 'Deleted item')}</td><td class="n in">+${fmt(t.q)} ${esc(it ? it.u : '')}</td><td>${esc(t.v)}</td><td>${esc(t.b)}</td><td class="n">${t.a ? fmt(t.a) : ''}</td><td>${esc(t.r)}</td><td><button class="btn" data-act="editTx" data-id="${t.id}">Edit</button> <button class="btn danger" data-act="delTx" data-id="${t.id}">Delete</button></td></tr>`; }).join('')}</table></div>` : '<div class="empty">No local purchases yet.</div>'}</div></div>`;
   },
   outbound: M => movePage('out', M),
   register(M) {
     return `<div class="bar"><input type="month" id="mo" value="${month}"><select id="cat"><option value="stationery" ${f.cat != 'grocery' ? 'selected' : ''}>Stationery</option><option value="grocery" ${f.cat == 'grocery' ? 'selected' : ''}>Grocery</option></select></div>
     <div class="tw"><table class="reg"><tr><th>Sl</th><th>Item</th><th>UoM</th><th>Opening</th><th>Received</th><th>Cash/Local</th><th>Total</th>${Array.from({ length: 31 }, (_, i) => `<th>${i + 1}</th>`).join('')}<th>Closing</th></tr>
     ${register(f.cat == 'grocery' ? 'grocery' : 'stationery', month).map((r, i) => { const tot = r.o + r.rc + r.cs, used = Object.values(r.u).reduce((a, b) => a + b, 0);
-      return `<tr><td>${i + 1}</td><td>${esc(r.it.n)}</td><td>${esc(r.it.u)}</td><td>${fmt(r.o)}</td><td>${fmt(r.rc)}</td><td>${fmt(r.cs)}</td><td>${fmt(tot)}</td>${Array.from({ length: 31 }, (_, d) => `<td class="out">${r.u[d + 1] ? fmt(r.u[d + 1]) : ''}</td>`).join('')}<td><b>${fmt(tot - used)}</b></td></tr>`; }).join('')}</table></div>`;
+      return `<tr><td>${i + 1}</td><td>${esc(r.it.n)}</td><td>${esc(r.it.u)}</td><td>${fmt(r.o)}</td><td>${fmt(r.rc)}</td><td>${fmt(r.cs)}</td><td>${fmt(tot)}</td>${Array.from({ length: 31 }, (_, d) => { const day = d + 1, q = r.u[day]; const dateStr = `${month}-${String(day).padStart(2, '0')}`; return `<td class="out" style="cursor:pointer" title="Edit ${esc(r.it.n)} on ${dateStr}" data-act="regCell" data-item="${r.it.id}" data-date="${dateStr}">${q ? fmt(q) : ''}</td>`; }).join('')}<td><b>${fmt(tot - used)}</b></td></tr>`; }).join('')}</table></div>`;
   }
 };
 function movePage(type, M) {
@@ -220,25 +229,42 @@ function itemDialog(id) {
 }
 function editTxDialog(id) {
   const t = S.tx.find(x => x.id == id); if (!t) return;
-  const M = stockMap(), d = $('#dlg');
-  d.innerHTML = `<form id="edtx" data-id="${id}"><h3>Edit outbound</h3>
+  const M = stockMap(), d = $('#dlg'), inn = t.t == 'in', local = inn && t.k == 'local';
+  d.innerHTML = `<form id="edtx" data-id="${id}"><h3>Edit ${inn ? (local ? 'local purchase' : 'inbound') : 'outbound'}</h3>
     <label>Item<select name="i" required>${itemOpts(t.i, M)}</select></label>
     <label>Quantity<input name="q" type="number" step="any" min="0.01" value="${fmt(t.q)}" required></label>
+    ${inn ? `<div><b>Source</b><div class="seg"><label><input type="radio" name="k" value="recv" ${t.k == 'recv' || !t.k ? 'checked' : ''}>Received</label><label><input type="radio" name="k" value="cash" ${t.k == 'cash' ? 'checked' : ''}>Cash purchase</label><label><input type="radio" name="k" value="local" ${t.k == 'local' ? 'checked' : ''}>Local purchase</label></div></div><br>` : ''}
     <label>Date<input name="d" type="date" value="${t.d}" required></label>
-    <label>Remarks<input name="r" value="${esc(t.r)}"></label>
+    ${local ? `<label>Shop / vendor<input name="v" value="${esc(t.v)}"></label>
+    <label>Bill / memo no.<input name="b" value="${esc(t.b)}"></label>
+    <label>Amount (Tk)<input name="a" type="number" step="any" min="0" value="${t.a ? fmt(t.a) : ''}"></label>` : ''}
+    <label>Remarks / note<input name="r" value="${esc(t.r)}"></label>
     <div class="acts"><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`;
+  d.showModal();
+}
+function regCellDialog(itemId, dateStr) {
+  const it = S.items.find(x => x.id == itemId); if (!it) return;
+  const entries = S.tx.filter(t => t.i == itemId && t.t == 'out' && t.d == dateStr).sort(byLastUpdated);
+  const M = stockMap(), d = $('#dlg');
+  if (entries.length == 1) return editTxDialog(entries[0].id);
+  d.innerHTML = `<form id="regOutAdd" data-item="${itemId}" data-date="${dateStr}"><h3>${esc(it.n)} (${esc(dateStr)})</h3>
+    ${entries.length ? `<div class="tw" style="margin-bottom:12px"><table><tr><th>Qty</th><th>Remarks</th><th></th></tr>${entries.map(t => `<tr><td class="n out">-${fmt(t.q)} ${esc(it.u)}</td><td>${esc(t.r)}</td><td><button type="button" class="btn" data-act="editTx" data-id="${t.id}">Edit</button> <button type="button" class="btn danger" data-act="delTx" data-id="${t.id}">Delete</button></td></tr>`).join('')}</table></div>` : `<p class="muted">No outbound on this date (Available: ${fmt(M[itemId]?.s || 0)} ${esc(it.u)}).</p>`}
+    <label>Add outbound qty<input name="q" type="number" step="any" min="0.01" placeholder="Optional"></label>
+    <label>Remarks<input name="r" placeholder="Optional"></label>
+    <div class="acts"><button type="button" class="btn" data-act="close">Close</button><button class="btn primary">Save</button></div></form>`;
   d.showModal();
 }
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return; const a = b.dataset.act;
   if (a == 'addItem') itemDialog(); else if (a == 'editItem') itemDialog(b.dataset.id);
   else if (a == 'editTx') editTxDialog(b.dataset.id);
+  else if (a == 'regCell') regCellDialog(b.dataset.item, b.dataset.date);
   else if (a == 'close') $('#dlg').close();
   else if (a == 'export') exportDialog();
   else if (a == 'exMonth') { const m = $('#exm').value; if (!m) return toast('Select a month'); await exportXlsx('month', m); $('#dlg').close(); toast('Downloaded: ' + monthName(m)); }
   else if (a == 'exAll') { await exportXlsx('all'); $('#dlg').close(); toast('All data downloaded'); }
   else if (a == 'seed') { await DB.seed(); toast('Items loaded'); }
-  else if (a == 'delTx' && confirm('Delete this entry?')) await DB.del('tx', b.dataset.id);
+  else if (a == 'delTx' && confirm('Delete this entry?')) { await DB.del('tx', b.dataset.id); if ($('#dlg').open && $('#regOutAdd')) regCellDialog($('#regOutAdd').dataset.item, $('#regOutAdd').dataset.date); }
   else if (a == 'delItem' && confirm('Delete this item and all its entries?')) { await DB.del('items', $('#itf').dataset.id); $('#dlg').close(); }
 });
 document.addEventListener('submit', async e => {
@@ -250,9 +276,26 @@ document.addEventListener('submit', async e => {
   } else if (fm.id == 'edtx') {
     const old = S.tx.find(x => x.id == fm.dataset.id); if (!old) return $('#dlg').close();
     const M = stockMap(), newQ = +v.q;
-    const avail = (M[v.i] ? M[v.i].s : 0) + (old.t == 'out' && old.i == v.i ? +old.q : 0);
-    if (newQ > avail) return toast(`Only ${fmt(avail)} ${M[v.i] ? M[v.i].u : ''} available`);
-    await DB.upd('tx', fm.dataset.id, { i: v.i, q: newQ, d: v.d, r: v.r.trim() });
+    if (old.t == 'out') {
+      const avail = (M[v.i] ? M[v.i].s : 0) + (old.i == v.i ? +old.q : 0);
+      if (newQ > avail) return toast(`Only ${fmt(avail)} ${M[v.i] ? M[v.i].u : ''} available`);
+    } else if (old.t == 'in' && old.i == v.i) {
+      const after = (M[v.i] ? M[v.i].s : 0) - +old.q + newQ;
+      if (after < 0) return toast(`Cannot reduce below already used stock`);
+    }
+    const updObj = { i: v.i, q: newQ, d: v.d, r: v.r.trim() };
+    if (old.t == 'in' && v.k) updObj.k = v.k;
+    if ('v' in v) updObj.v = v.v.trim();
+    if ('b' in v) updObj.b = v.b.trim();
+    if ('a' in v) updObj.a = +v.a || 0;
+    await DB.upd('tx', fm.dataset.id, updObj);
+    $('#dlg').close(); toast('Entry updated');
+  } else if (fm.id == 'regOutAdd') {
+    const newQ = +v.q;
+    if (!newQ || newQ <= 0) return $('#dlg').close();
+    const itemId = fm.dataset.item, dateStr = fm.dataset.date, M = stockMap();
+    if (newQ > (M[itemId]?.s || 0)) return toast(`Only ${fmt(M[itemId]?.s || 0)} ${M[itemId]?.u || ''} in stock`);
+    await DB.add('tx', { i: itemId, t: 'out', k: 'use', q: newQ, d: dateStr, r: (v.r || '').trim(), by: (DB.auth && DB.auth.currentUser && DB.auth.currentUser.email) || '' });
     $('#dlg').close(); toast('Outbound updated');
   } else if (fm.id == 'lp') {
     await DB.add('tx', { i: v.i, t: 'in', k: 'local', q: +v.q, d: v.d, v: v.v.trim(), b: v.b.trim(), a: +v.a || 0, r: v.r.trim(), by: (DB.auth && DB.auth.currentUser && DB.auth.currentUser.email) || '' });
