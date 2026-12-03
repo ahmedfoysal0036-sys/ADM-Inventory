@@ -78,7 +78,13 @@ const txTable = (list, M, n = 15) => {
   const rows = [...list].sort((a, b) => b.d.localeCompare(a.d)).slice(0, n);
   if (!rows.length) return '<div class="empty">No entries yet.</div>';
   return `<div class="tw"><table><tr><th>Date</th><th>Item</th><th>Type</th><th class="n">Qty</th><th>Remarks</th><th></th></tr>${rows.map(t => {
+<<<<<<< HEAD
     const it = M[t.i]; return `<tr><td>${t.d}</td><td>${esc(it ? it.n : 'Deleted item')}</td><td class="${t.t}">${t.t == 'in' ? (t.k == 'cash' ? 'Inbound (cash)' : t.k == 'local' ? 'Inbound (local)' : 'Inbound') : 'Outbound'}</td><td class="n">${t.t == 'in' ? '+' : '-'}${fmt(t.q)} ${esc(it ? it.u : '')}</td><td>${esc(t.r)}</td><td><button class="btn danger" data-act="delTx" data-id="${t.id}">Delete</button></td></tr>`;
+=======
+    const it = M[t.i];
+    const editBtn = t.t == 'out' ? `<button class="btn" data-act="editTx" data-id="${t.id}">Edit</button> ` : '';
+    return `<tr><td>${t.d}</td><td>${esc(it ? it.n : 'Deleted item')}</td><td class="${t.t}">${t.t == 'in' ? (t.k == 'cash' ? 'Inbound (cash)' : t.k == 'local' ? 'Inbound (local)' : 'Inbound') : 'Outbound'}</td><td class="n">${t.t == 'in' ? '+' : '-'}${fmt(t.q)} ${esc(it ? it.u : '')}</td><td>${esc(t.r)}</td><td>${editBtn}<button class="btn danger" data-act="delTx" data-id="${t.id}">Delete</button></td></tr>`;
+>>>>>>> 54f62d1 (Add edit option for outbound entries to rebalance stock)
   }).join('')}</table></div>`;
 };
 const P = {
@@ -216,9 +222,27 @@ function itemDialog(id) {
     <div class="acts">${id ? '<button type="button" class="btn danger" data-act="delItem">Delete</button>' : ''}<button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`;
   d.showModal();
 }
+<<<<<<< HEAD
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return; const a = b.dataset.act;
   if (a == 'addItem') itemDialog(); else if (a == 'editItem') itemDialog(b.dataset.id);
+=======
+function editTxDialog(id) {
+  const t = S.tx.find(x => x.id == id); if (!t) return;
+  const M = stockMap(), d = $('#dlg');
+  d.innerHTML = `<form id="edtx" data-id="${id}"><h3>Edit outbound</h3>
+    <label>Item<select name="i" required>${itemOpts(t.i, M)}</select></label>
+    <label>Quantity<input name="q" type="number" step="any" min="0.01" value="${fmt(t.q)}" required></label>
+    <label>Date<input name="d" type="date" value="${t.d}" required></label>
+    <label>Remarks<input name="r" value="${esc(t.r)}"></label>
+    <div class="acts"><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`;
+  d.showModal();
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-act]'); if (!b) return; const a = b.dataset.act;
+  if (a == 'addItem') itemDialog(); else if (a == 'editItem') itemDialog(b.dataset.id);
+  else if (a == 'editTx') editTxDialog(b.dataset.id);
+>>>>>>> 54f62d1 (Add edit option for outbound entries to rebalance stock)
   else if (a == 'close') $('#dlg').close();
   else if (a == 'export') exportDialog();
   else if (a == 'exMonth') { const m = $('#exm').value; if (!m) return toast('Select a month'); await exportXlsx('month', m); $('#dlg').close(); toast('Downloaded: ' + monthName(m)); }
@@ -233,6 +257,16 @@ document.addEventListener('submit', async e => {
     const o = { n: v.n.trim(), c: v.c, u: v.u.trim(), o: +v.o || 0, min: +v.min || 0 };
     fm.dataset.id ? await DB.upd('items', fm.dataset.id, o) : await DB.add('items', { ...o, z: Date.now() });
     $('#dlg').close(); toast('Item saved');
+<<<<<<< HEAD
+=======
+  } else if (fm.id == 'edtx') {
+    const old = S.tx.find(x => x.id == fm.dataset.id); if (!old) return $('#dlg').close();
+    const M = stockMap(), newQ = +v.q;
+    const avail = (M[v.i] ? M[v.i].s : 0) + (old.t == 'out' && old.i == v.i ? +old.q : 0);
+    if (newQ > avail) return toast(`Only ${fmt(avail)} ${M[v.i] ? M[v.i].u : ''} available`);
+    await DB.upd('tx', fm.dataset.id, { i: v.i, q: newQ, d: v.d, r: v.r.trim() });
+    $('#dlg').close(); toast('Outbound updated');
+>>>>>>> 54f62d1 (Add edit option for outbound entries to rebalance stock)
   } else if (fm.id == 'lp') {
     await DB.add('tx', { i: v.i, t: 'in', k: 'local', q: +v.q, d: v.d, v: v.v.trim(), b: v.b.trim(), a: +v.a || 0, r: v.r.trim(), by: (DB.auth && DB.auth.currentUser && DB.auth.currentUser.email) || '' });
     fm.reset(); fm.d.value = today(); toast('Local purchase added');
@@ -269,4 +303,8 @@ $('#mode').textContent = useFB ? 'Cloud sync on' : 'Local test mode';
 if (useFB) {
   DB = fbDB(); $('#signout').hidden = false; $('#signout').onclick = () => DB.auth.signOut();
   DB.auth.onAuthStateChanged(u => { $('#login').hidden = !!u; $('#app').hidden = !u; if (u && !start.on) { start.on = 1; start(); } });
+<<<<<<< HEAD
 } else { DB = localDB(); start(); }
+=======
+} else { DB = localDB(); start(); }
+>>>>>>> 54f62d1 (Add edit option for outbound entries to rebalance stock)
